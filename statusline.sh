@@ -2,6 +2,14 @@
 export LC_ALL=C
 input=$(cat)
 
+# t "italiano" "english": COCKPIT_LANG wins, otherwise the system locale decides.
+t() {
+  case "${COCKPIT_LANG:-${LANG:-en}}" in
+    it*) printf '%s' "$1" ;;
+    *)   printf '%s' "$2" ;;
+  esac
+}
+
 # ─── Input JSON ──────────────────────────────────────────────────────────────
 model=$(echo "$input" | jq -r '.model.display_name // "Claude"')
 cwd=$(echo "$input" | jq -r '.workspace.current_dir // .cwd // ""')
@@ -112,7 +120,7 @@ fmt_remaining() {
     local m=$(((s%3600)/60))
     if [ "$m" -gt 0 ]; then printf "%dh%02dm" "$h" "$m"; else printf "%dh" "$h"; fi
   else
-    printf "%dg%dh" $((s/86400)) $(((s%86400)/3600))
+    printf "%d%s%dh" $((s/86400)) "$(t g d)" $(((s%86400)/3600))
   fi
 }
 
@@ -260,19 +268,19 @@ printf "${ctx_color}%s %d%%${R} ${DIM}ctx (%s/%s)${R}\n" \
 if [ "$usage_needs_setup" = "true" ]; then
   case "$usage_setup_reason" in
     no_credentials)
-      printf "${RED}⚠  Nessun token in Portachiavi${R} ${DIM}→ rilancia 'claude' o /login${R}"
+      printf "${RED}⚠  $(t "Nessun token in Portachiavi" "No token in Keychain")${R} ${DIM}$(t "→ rilancia 'claude' o /login" "→ run 'claude' again or /login")${R}"
       ;;
     token_expired)
-      printf "${RED}⚠  Sessione scaduta${R} ${DIM}→ rilancia 'claude' o /login${R}"
+      printf "${RED}⚠  $(t "Sessione scaduta" "Session expired")${R} ${DIM}$(t "→ rilancia 'claude' o /login" "→ run 'claude' again or /login")${R}"
       ;;
     api_unreachable)
-      printf "${YELLOW}⚠  API utilizzo non raggiungibile${R} ${DIM}— controlla la rete${R}"
+      printf "${YELLOW}⚠  $(t "API utilizzo non raggiungibile" "Usage API unreachable")${R} ${DIM}$(t "— controlla la rete" "— check your network")${R}"
       ;;
     api_http_*)
-      printf "${YELLOW}⚠  API utilizzo: %s${R}" "$usage_setup_reason"
+      printf "${YELLOW}⚠  $(t "API utilizzo:" "Usage API:") %s${R}" "$usage_setup_reason"
       ;;
     *)
-      printf "${YELLOW}⚠  Limiti Max non disponibili (%s)${R}" "$usage_setup_reason"
+      printf "${YELLOW}⚠  $(t "Limiti Max non disponibili" "Plan limits unavailable") (%s)${R}" "$usage_setup_reason"
       ;;
   esac
 else
@@ -280,9 +288,9 @@ else
     api)       src_tag="API" ;;
     *)         src_tag="?" ;;
   esac
-  printf "${five_color}🕐 %s %d%%${R} ${DIM}5h reset %s${R} %s ${seven_color}📅 %s %d%%${R} ${DIM}7g reset %s${R} ${DIM}· %s${R}" \
+  printf "${five_color}🕐 %s %d%%${R} ${DIM}5h reset %s${R} %s ${seven_color}📅 %s %d%%${R} ${DIM}%s reset %s${R} ${DIM}· %s${R}" \
     "$five_bar" "$five_pct" "$five_reset_fmt" "$sep" \
-    "$seven_bar" "$seven_pct" "$seven_reset_fmt" "$src_tag"
+    "$seven_bar" "$seven_pct" "$(t 7g 7d)" "$seven_reset_fmt" "$src_tag"
 fi
 
 # ─── Sentinel: autonomia armata? ────────────────────────────────────────────
@@ -295,7 +303,7 @@ if [ -n "$sentinel_goal" ]; then
   safe_sid=$(echo "$sentinel_goal" | tr -cd 'A-Za-z0-9_-' | cut -c1-64)
   sent_state="$HOME/.claude/sentinel/state/${safe_sid}.json"
   sent_cont=$(jq -r '.continues // 0' "$sent_state" 2>/dev/null || echo 0)
-  printf " %s ${YELLOW}🎯 autonomo${R} ${DIM}(%s cicli)${R}" "$sep" "$sent_cont"
+  printf " %s ${YELLOW}$(t "🎯 autonomo" "🎯 autonomous")${R} ${DIM}(%s $(t "cicli)" "cycles)")${R}" "$sep" "$sent_cont"
   # Se il progetto ha una lista di obiettivi, il colpo d'occhio piu' utile e'
   # a che punto e': 3/12 fatti, quanti in corso, quanti fermi ad aspettare te.
   sentinel_todo=$("$HOME/.claude/bin/sentinel-todo.sh" --breve 2>/dev/null)
@@ -305,40 +313,40 @@ printf "\n"
 
 # Riga 4: status servizio Claude (https://status.claude.com) o connettività
 if [ "$status_offline" = "no_internet" ]; then
-  printf "${RED}📡 PROBLEMA TUO: sei offline${R} ${DIM}— controlla rete/Wi-Fi${R}"
+  printf "${RED}📡 $(t "PROBLEMA TUO: sei offline" "YOUR SIDE: you are offline")${R} ${DIM}$(t "— controlla rete/Wi-Fi" "— check network/Wi-Fi")${R}"
 elif [ "$status_offline" = "status_page_down" ]; then
-  printf "${YELLOW}⚠  Rete ok ma status.claude.com non risponde${R} ${DIM}— probabile problema rete${R}"
+  printf "${YELLOW}⚠  $(t "Rete ok ma status.claude.com non risponde" "Network ok but status.claude.com is not responding")${R} ${DIM}$(t "— probabile problema rete" "— probably a network problem")${R}"
 else
 case "$status_indicator" in
   none)
-    printf "${GREEN}✅ Anthropic operativo${R} ${DIM}— eventuali errori sono lato tuo${R}"
+    printf "${GREEN}✅ $(t "Anthropic operativo" "Anthropic operational")${R} ${DIM}$(t "— eventuali errori sono lato tuo" "— any errors are on your side")${R}"
     ;;
   minor)
     if [ -n "$status_affected" ]; then
-      printf "${YELLOW}🟡 PROBLEMA ANTHROPIC: %s${R} ${DIM}(%s)${R}" "$status_affected" "$status_description"
+      printf "${YELLOW}🟡 $(t "PROBLEMA ANTHROPIC" "ANTHROPIC ISSUE"): %s${R} ${DIM}(%s)${R}" "$status_affected" "$status_description"
     else
-      printf "${YELLOW}🟡 PROBLEMA ANTHROPIC: %s${R}" "$status_description"
+      printf "${YELLOW}🟡 $(t "PROBLEMA ANTHROPIC" "ANTHROPIC ISSUE"): %s${R}" "$status_description"
     fi
     ;;
   major)
     if [ -n "$status_affected" ]; then
-      printf "${RED}🟠 OUTAGE ANTHROPIC: %s${R} ${DIM}(%s)${R}" "$status_affected" "$status_description"
+      printf "${RED}🟠 $(t "OUTAGE ANTHROPIC" "ANTHROPIC OUTAGE"): %s${R} ${DIM}(%s)${R}" "$status_affected" "$status_description"
     else
-      printf "${RED}🟠 OUTAGE ANTHROPIC: %s${R}" "$status_description"
+      printf "${RED}🟠 $(t "OUTAGE ANTHROPIC" "ANTHROPIC OUTAGE"): %s${R}" "$status_description"
     fi
     ;;
   critical)
     if [ -n "$status_affected" ]; then
-      printf "${RED}🔴 OUTAGE CRITICO ANTHROPIC: %s${R} ${DIM}(%s)${R}" "$status_affected" "$status_description"
+      printf "${RED}🔴 $(t "OUTAGE CRITICO ANTHROPIC" "CRITICAL ANTHROPIC OUTAGE"): %s${R} ${DIM}(%s)${R}" "$status_affected" "$status_description"
     else
-      printf "${RED}🔴 OUTAGE CRITICO ANTHROPIC: %s${R}" "$status_description"
+      printf "${RED}🔴 $(t "OUTAGE CRITICO ANTHROPIC" "CRITICAL ANTHROPIC OUTAGE"): %s${R}" "$status_description"
     fi
     ;;
   maintenance)
-    printf "${BLUE}🛠  MANUTENZIONE ANTHROPIC: %s${R}" "${status_affected:-$status_description}"
+    printf "${BLUE}🛠  $(t "MANUTENZIONE ANTHROPIC" "ANTHROPIC MAINTENANCE"): %s${R}" "${status_affected:-$status_description}"
     ;;
   *)
-    printf "${DIM}❔ Status Anthropic non disponibile (rete ok)${R}"
+    printf "${DIM}❔ $(t "Status Anthropic non disponibile (rete ok)" "Anthropic status unavailable (network ok)")${R}"
     ;;
 esac
 fi
