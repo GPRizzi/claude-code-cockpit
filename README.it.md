@@ -27,7 +27,7 @@ Dettagli che sembrano piccoli e non lo sono:
 ## La barra di stato
 
 ```
-🤖 Opus 5 (1M) │ 📁 ImRich ⎇ master │ ⏱ 2h22m │ $5.18
+🤖 Opus 5 (1M) │ 📁 project-name ⎇ main │ ⏱ 2h22m │ $5.18
 ▰▱▱▱▱▱▱▱▱▱ 12% ctx (125k/1.00M)
 🕐 ▰▰▰▰▱▱▱▱▱▱ 41% 5h reset 19m │ 📅 ▰▰▰▰▰▰▰▰▱▱ 83% 7g reset 1g17h
 ✅ Anthropic operativo — eventuali errori sono lato tuo
@@ -47,7 +47,7 @@ cd claude-code-cockpit
 
 Serve `jq` e `python3`. Consigliato `brew install terminal-notifier`: senza, le notifiche ripiegano su `osascript` e **perdi il salto alla finestra giusta**, che è il pezzo migliore.
 
-L'installer **non ti cancella niente**: fa un backup di `settings.json`, mette da parte i tuoi hook con lo stesso nome, e aggiunge i propri senza rimuovere quelli che hai già.
+L'installer **non ti cancella niente**: fa un backup di `settings.json`, mette da parte i tuoi file con lo stesso nome in `.prima-del-cockpit`, poi `.2` e così via senza sovrascrivere una copia, sostituisce i collegamenti senza seguirli e aggiunge i propri hook senza rimuovere quelli che hai già.
 
 Poi **riavvia le sessioni aperte**: hook e statusline si leggono all'avvio, quindi una sessione già in corso non li vedrà.
 
@@ -72,7 +72,7 @@ Lo script è scritto per convivere con più sessioni aperte contemporaneamente:
 - **lock atomico** — una sola sessione per volta interroga l'API, non tutte insieme
 - **cache a 30 secondi** — la barra si aggiorna spesso, l'API no
 - **backoff** — dopo un 429 aspetta 5 minuti prima di riprovare
-- **stale-serve** — su un errore passeggero continua a mostrare l'ultimo valore buono fino a un'ora, invece di lampeggiare un allarme
+- **stale-serve** — su un errore continua a mostrare l'ultimo valore buono fino a un'ora dall'ultima lettura riuscita, sempre con «· API» e **senza nessun avviso**: in quell'ora il dato può essere vecchio. Solo dopo compare l'errore
 
 ## Cosa viene installato
 
@@ -93,15 +93,14 @@ Lo script è scritto per convivere con più sessioni aperte contemporaneamente:
 ./uninstall.sh
 ```
 
-Toglie solo ciò che ha aggiunto l'installer, rimette al loro posto i file che aveva messo da parte e fa un altro backup di `settings.json`.
+Toglie solo i file del Cockpit, rimette al loro posto i file salvati — compreso `fetch-usage.sh` — e non cancella file estranei.
 
 ## Test
 
 ```bash
 ./tests/run.sh
+python3 -m unittest discover -s tests
 ```
-
-Girano in una home temporanea, senza notifiche vere.
 
 ## Licenza
 

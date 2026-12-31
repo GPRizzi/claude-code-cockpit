@@ -12,19 +12,39 @@ t() {
   esac
 }
 
+# True only for a file the installer wrote and nobody has changed since. Fingerprints of what
+# was installed are in $COCKPIT_STATE/installed; versions/known has those of earlier releases.
+is_cockpit_file() { # $1 = file, $2 = folder of the repository
+  [ -f "$1" ] || return 1
+  grep -qxF "$(shasum -a 256 < "$1" | cut -c1-64)" "$COCKPIT_STATE/installed" "$2/versions/known" 2>/dev/null
+}
+
+# First free name: $1, then $1.2, $1.3 and so on.
+free_name() {
+  local name="$1" n=2
+  while [ -e "$name" ] || [ -L "$name" ]; do name="$1.$n"; n=$((n + 1)); done
+  printf '%s' "$name"
+}
+
 field() { printf '%s' "$INPUT" | jq -r --arg k "$1" '.[$k] // ""' 2>/dev/null; }
 
 # Every state file is per session: one session must never silence another.
 session_key() {
   local k
   k=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9_-' | cut -c1-64)
+  # Ids that clean up to the same name (a.b and ab) must stay apart.
+  [ "$k" = "$1" ] || k="$k-$(printf '%s' "$1" | shasum -a 256 | cut -c1-8)"
   printf '%s' "${k:-default}"
 }
 
 cancel_reminder() { # $1 = session key
   local f="$COCKPIT_STATE/$1.pid"
   [ -f "$f" ] || return 0
-  kill "$(cat "$f")" 2>/dev/null
+  local pid; pid=$(cat "$f")
+  # After a restart the number may be gone, or belong to another program.
+  case "$(ps -p "$pid" -o command= 2>/dev/null)" in
+    *notify-question.sh*) kill "$pid" 2>/dev/null ;;
+  esac
   rm -f "$f"
 }
 
@@ -52,7 +72,7 @@ resolve_project() {
   cwd=$(field cwd); [ -z "$cwd" ] && cwd="$PWD"
   transcript=$(field transcript_path)
   if [ -n "$transcript" ]; then
-    # ~/.claude/projects/-Users-me-App/x.jsonl -> /Users/me/App
+    # The encoded project directory is converted back to its root path.
     candidate=$(basename "$(dirname "$transcript")" | sed 's|-|/|g')
     [ -d "$candidate" ] && root="$candidate"
   fi
@@ -67,7 +87,7 @@ send_notification() { # $1 = subtitle, $2 = message
   local title="Claude Code · 📁 $ROOT_NAME" icon="$HOME/.claude/assets/claude-icon.png"
   if command -v terminal-notifier >/dev/null 2>&1; then
     set -- -title "$title" -subtitle "$1" -message "$2" -ignoreDnD \
-      -execute "'$HOME/.claude/hooks/focus-terminal.sh' '$TTY_PATH' '$KEY' '${TERM_PROGRAM:-}'"
+      -execute "'$HOME/.claude/hooks/focus-terminal.sh' '$TTY_PATH' '$KEY' '$(printf '%s' "${TERM_PROGRAM:-}" | tr -cd 'A-Za-z0-9._-')'"
     [ -f "$icon" ] && set -- "$@" -contentImage "$icon"
     terminal-notifier "$@" >/dev/null 2>&1
   else

@@ -2,3 +2,4 @@
 assets/*.png
 assets/*.icns
 cache/
+__pycache__/

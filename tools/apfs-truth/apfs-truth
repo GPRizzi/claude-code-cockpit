@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""How much disk do these folders really use on APFS, and what would deleting one give back?
+
+  apfs-truth [--json] [--skip NAME]... DIR...
+
+apparent  what each file claims to occupy (roughly `du`); clones counted every time
+physical  distinct blocks on disk used by the folder; clones counted once
+freed     what deleting only this folder gives back
+shared    physical minus freed: also held by another folder, or by something outside
+          the folders you passed (a clone, a hard link, a local snapshot)
+compressed  shown only when present: size of compressed or cloud-only files, every copy
+          counted. They are left out of physical, freed and shared.
+
+It does not modify the folders it scans; it writes only the C reader, compiled on
+first use into the user cache (needs `cc`), and a temporary file while it runs. macOS and APFS.
+--skip applies to what is inside the folders, not to a folder you pass as an argument.
+"""
+import argparse, hashlib, json, os, subprocess, sys, tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def reader():
+    """Compiles apfs-extents.c into the user cache when this version is not there yet."""
+    src = HERE / "apfs-extents.c"
+    # named after the content of the source, in a folder only you can write
+    folder = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "apfs-truth"
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    out = folder / f"apfs-extents-{hashlib.sha256(src.read_bytes()).hexdigest()}"
+    if not out.exists():
+        tmp = f"{out}.{os.getpid()}"
+        if subprocess.run(["cc", "-O2", "-o", tmp, str(src)]).returncode:
+            sys.exit("apfs-truth: could not compile the reader (install the Command Line Tools)")
+        os.replace(tmp, out)
+    return str(out)
+
+
+def scan(dirs, skip):
+    """-> ({(dev, inode): file}, denied)"""
+    files, cur, denied = {}, None, 0
+    cmd = [reader()] + [a for s in skip for a in ("-s", s)] + dirs
+    with tempfile.TemporaryFile("w+") as out:
+        if subprocess.run(cmd, stdout=out).returncode:
+            sys.exit("apfs-truth: the scan failed")
+        out.seek(0)
+        for line in out:
+            p = line.split("\t")
+            if p[0] == "E":
+                if cur is not None:
+                    cur["ext"].append((int(p[1]), int(p[2])))
+            elif p[0] == "F":
+                root, dev, ino, nlink, alloc, priv, cid, ref, packed = map(int, p[1:])
+                old = files.get((dev, ino))
+                if old:                       # another hard link to a file already seen
+                    old["roots"].append(root)
+                    cur = None
+                else:
+                    cur = files[dev, ino] = dict(dev=dev, roots=[root], nlink=nlink, alloc=alloc,
+                                                 priv=min(priv, alloc), cid=cid, ref=ref, packed=packed, ext=[])
+            else:
+                denied = int(p[1])
+    return files, denied
+
+
+def sweep(files):
+    """Cuts the disk into segments; yields (length, [files covering the segment])."""
+    events = []
+    for i, f in enumerate(files):
+        for start, length in f["ext"]:
+            events.append((f["dev"], start, 1, i))
+            events.append((f["dev"], start + length, -1, i))
+    events.sort()
+    active, last = {}, None
+    for dev, pos, step, i in events:
+        if active and last[0] == dev and pos > last[1]:
+            yield pos - last[1], list(active)
+        last = (dev, pos)
+        n = active.get(i, 0) + step
+        if n:
+            active[i] = n
+        else:
+            del active[i]
+
+
+def account(files, nroots):
+    # Compressed files have no block addresses, and the system reports no clone count for
+    # them: which ones share storage cannot be known for sure, so they are kept apart.
+    compressed, compressed_total = [0] * nroots, 0
+    for f in files.values():
+        if f["packed"]:
+            compressed_total += f["alloc"]
+            for r in set(f["roots"]):
+                compressed[r] += f["alloc"]
+    files = [f for f in files.values() if not f["packed"]]
+    segments = list(sweep(files))
+    mapped, overlapped, family = [0] * len(files), [0] * len(files), {}
+    for length, who in segments:
+        for i in who:
+            mapped[i] += length
+            if len(who) > 1:
+                overlapped[i] += length
+    for f in files:
+        if f["cid"]:
+            family[f["dev"], f["cid"]] = family.get((f["dev"], f["cid"]), 0) + 1
+    # held = something we did not scan keeps (part of) this file's blocks alive
+    held = [f["ref"] > family.get((f["dev"], f["cid"]), 0)
+            or f["nlink"] > len(f["roots"])
+            or f["alloc"] - f["priv"] > overlapped[i] for i, f in enumerate(files)]
+
+    apparent, physical, freed = [0] * nroots, [0] * nroots, [0] * nroots
+    total = 0
+    for length, who in segments:
+        roots = {r for i in who for r in files[i]["roots"]}
+        total += length
+        for r in roots:
+            physical[r] += length
+        if len(roots) == 1 and not any(held[i] for i in who):
+            freed[roots.pop()] += length
+    for i, f in enumerate(files):
+        for r in set(f["roots"]):
+            apparent[r] += f["alloc"]
+        roots, rest = set(f["roots"]), max(0, f["alloc"] - mapped[i])
+        alone = len(roots) == 1
+        total += rest                      # blocks with no address
+        for r in roots:
+            physical[r] += rest
+        if alone and f["nlink"] <= len(f["roots"]):
+            r = f["roots"][0]
+            freed[r] += min(rest, f["priv"])
+            if held[i]:                    # its private blocks still go away with it
+                freed[r] += min(mapped[i], max(0, f["priv"] - rest))
+    for r in range(nroots):
+        apparent[r] += compressed[r]
+    return apparent, physical, freed, total, compressed, compressed_total
+
+
+def human(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1000:
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1000
+    return f"{n:.1f} TB"
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="apfs-truth", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("dirs", nargs="+", metavar="DIR")
+    ap.add_argument("--json", action="store_true", help="machine readable output, sizes in bytes")
+    ap.add_argument("--skip", action="append", default=[], metavar="NAME", help="skip files and folders with this exact name inside the given folders (repeatable)")
+    a = ap.parse_args()
+    real = [os.path.realpath(d) for d in a.dirs]
+    for d, r in zip(a.dirs, real):
+        if not os.path.isdir(r):
+            ap.error(f"not a folder: {d}")
+    # compared by device and inode: names differ in case, or through firmlinks
+    ids = [(s.st_dev, s.st_ino) for s in map(os.stat, real)]
+    for j, y in enumerate(real):
+        above = {(s.st_dev, s.st_ino) for s in map(os.stat, [y, *Path(y).parents])}
+        for i in range(len(real)):
+            if i != j and ids[i] in above:
+                ap.error(f"folders overlap: {a.dirs[i]} contains {a.dirs[j]}")
+    files, denied = scan(real, a.skip)
+    apparent, physical, freed, total, compressed, compressed_total = account(files, len(real))
+    rows = [dict(path=d, apparent=apparent[i], physical=physical[i], freed=freed[i], shared=physical[i] - freed[i],
+                 compressed=compressed[i])
+            for i, d in enumerate(a.dirs)]
+    if a.json:
+        print(json.dumps(dict(folders=rows, total=dict(apparent=sum(apparent), physical=total, compressed=compressed_total), unreadable=denied), indent=1))
+    else:
+        columns = ["apparent", "physical", "freed", "shared"] + (["compressed"] if compressed_total else [])
+        print(" ".join(f"{k:>10}" for k in columns) + "  folder")
+        for x in rows:
+            print(" ".join(f"{human(x[k]):>10}" for k in columns) + f"  {x['path']}")
+        if len(rows) > 1:
+            both = dict(apparent=sum(apparent), physical=total, compressed=compressed_total)
+            print(" ".join(f"{human(both[k]) if k in both else '':>10}" for k in columns) + "  all together")
+        if compressed_total:
+            print("compressed files are not in physical, freed or shared: clones among them cannot be told apart"
+                  " for sure, so their column counts each copy and is an upper bound")
+    if denied:
+        print(f"apfs-truth: {denied} items could not be read, numbers are incomplete", file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
