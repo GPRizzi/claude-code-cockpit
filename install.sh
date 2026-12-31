@@ -21,51 +21,63 @@ for c in jq python3; do
   command -v "$c" >/dev/null 2>&1 || { echo "  MANCA: $c (obbligatorio)"; manca=1; }
 done
 if ! command -v terminal-notifier >/dev/null 2>&1; then
-  echo "  manca: terminal-notifier — le notifiche ripiegheranno su osascript,"
-  echo "         che però non sa portarti sulla finestra giusta al click."
+  echo "  manca: terminal-notifier — senza, avrai solo i suoni: nessuna notifica"
+  echo "         e nessun salto alla finestra."
   echo "         Consigliato:  brew install terminal-notifier"
 fi
 [ "$manca" = 1 ] && { echo; echo "Installa quello che manca e riprova."; exit 1; }
 
 # ── file ──────────────────────────────────────────────────────────────────
 mkdir -p "$DEST/hooks" "$DEST/bin" "$DEST/assets" "$DEST/cache"
-for f in "$QUI"/hooks/*.sh; do
-  b=$(basename "$f")
-  if [ -f "$DEST/hooks/$b" ] && ! cmp -s "$f" "$DEST/hooks/$b"; then
-    cp "$DEST/hooks/$b" "$DEST/hooks/$b.prima-del-cockpit"
-    echo "  salvato il tuo $b come $b.prima-del-cockpit"
-  fi
-  cp "$f" "$DEST/hooks/$b"; chmod +x "$DEST/hooks/$b"
-done
-cp "$QUI/bin/fetch-usage.sh" "$DEST/bin/"; chmod +x "$DEST/bin/fetch-usage.sh"
 
-if [ -f "$DEST/statusline.sh" ] && ! cmp -s "$QUI/statusline.sh" "$DEST/statusline.sh"; then
-  cp "$DEST/statusline.sh" "$DEST/statusline.sh.prima-del-cockpit"
-  echo "  salvata la tua statusline come statusline.sh.prima-del-cockpit"
-fi
-cp "$QUI/statusline.sh" "$DEST/"; chmod +x "$DEST/statusline.sh"
+# Copia di sicurezza che non ne sovrascrive mai un'altra: .prima-del-cockpit,
+# poi .prima-del-cockpit.2, .3 e così via.
+salva() {  # $1=file da salvare  $2=nome base della copia
+  local copia="$2" n=2
+  while [ -e "$copia" ] || [ -L "$copia" ]; do copia="$2.$n"; n=$((n + 1)); done
+  cp -p "$1" "$copia"
+  echo "  salvato il tuo $(basename "$1") come $(basename "$copia")"
+}
+
+installa() {  # $1=sorgente  $2=destinazione
+  if [ -f "$2" ] && ! cmp -s "$1" "$2"; then salva "$2" "$2.prima-del-cockpit"; fi
+  # Scritto a parte e poi rinominato: se il tuo file è un collegamento, si
+  # sostituisce il collegamento e il file a cui punta resta com'è.
+  local nuovo; nuovo="$(mktemp "$2.XXXXXX")"
+  cp "$1" "$nuovo"; chmod 755 "$nuovo"; mv -f "$nuovo" "$2"
+}
+
+for f in "$QUI"/hooks/*.sh; do
+  installa "$f" "$DEST/hooks/$(basename "$f")"
+done
+installa "$QUI/bin/fetch-usage.sh" "$DEST/bin/fetch-usage.sh"
+installa "$QUI/statusline.sh" "$DEST/statusline.sh"
 echo "  file copiati in $DEST"
 
 # ── settings.json ─────────────────────────────────────────────────────────
 S="$DEST/settings.json"
 [ -f "$S" ] || echo '{}' > "$S"
-cp "$S" "$S.backup-$(date +%Y%m%d-%H%M%S)"
-echo "  backup di settings.json fatto"
+salva "$S" "$S.backup-$(date +%Y%m%d-%H%M%S)"
 
 python3 - "$S" <<'PY'
-import json, sys
+import json, re, sys
 from pathlib import Path
 p = Path(sys.argv[1])
 s = json.loads(p.read_text() or "{}")
 h = s.setdefault("hooks", {})
 H = str(Path.home() / ".claude" / "hooks")
 
+def lancia(comando, script):
+    """Vero se il comando lancia proprio questo script, non uno dal nome simile."""
+    comando = comando.replace("~/", str(Path.home()) + "/").replace("$HOME", str(Path.home()))
+    return re.search(re.escape(script) + r"(?![\w.-])", comando) is not None
+
 def aggiungi(evento, matcher, script):
     """Aggiunge l'hook solo se non c'è già. Non rimuove mai niente: chi installa
     questo probabilmente ha già i suoi hook e non deve perderli."""
     voci = h.setdefault(evento, [])
     cmd = f"{H}/{script}"
-    if any(cmd in hk.get("command", "") for v in voci for hk in v.get("hooks", [])):
+    if any(lancia(hk.get("command", ""), cmd) for v in voci for hk in v.get("hooks", [])):
         print(f"  già presente: {evento} → {script}"); return
     for v in voci:
         if v.get("matcher", "") == matcher:

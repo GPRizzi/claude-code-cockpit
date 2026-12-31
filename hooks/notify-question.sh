@@ -12,7 +12,7 @@ TRANSCRIPT=$(echo "$INPUT" | jq -r '.transcript_path // ""' 2>/dev/null)
 [ -z "$CWD" ] && CWD="$PWD"
 
 # Ricava la directory radice della sessione dal transcript_path:
-# ~/.claude/projects/-Users-<utente>-Jarvis/abc.jsonl → $HOME/Jarvis
+# ~/.claude/projects/-Users-<user>-code/abc.jsonl → $HOME/code
 ROOT_PATH=""
 ROOT_NAME=""
 if [ -n "$TRANSCRIPT" ]; then

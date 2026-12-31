@@ -1,93 +1,196 @@
 # Claude Code Cockpit
 
-**Notifiche che ti riportano alla finestra giusta, e una barra di stato che dice quanto credito ti resta davvero.**
+A small toolkit for people who run coding agents on a Mac, especially several Claude Code sessions at once.
 
-Se tieni aperte più sessioni di Claude Code in terminali diversi, due cose ti mancano di sicuro: accorgerti che una ti sta aspettando, e sapere quanto puoi ancora lavorare prima di sbattere contro i limiti del piano.
+- **Notifications** that say which project is waiting and take you back to its terminal tab.
+- **A status line** with your plan's 5-hour and weekly usage, context size, cost and service status.
+- **Tools** for problems that show up once agents work for hours: disk full of APFS clones, state lost at compaction, a weekly limit gone in two days.
+- **A working method** in [`method/`](method/METHOD.md), usable with any coding agent.
 
-Questo risolve entrambe.
+[Italiano](README.it.md)
 
----
+Requirements: macOS; `python3`; `jq` for the hooks and status line; the Xcode Command Line Tools for `apfs-truth`. The Python tools use only the standard library.
 
-## Le notifiche
-
-Quando una sessione ti fa una domanda o finisce un lavoro, arriva una notifica macOS che dice **quale progetto** e **cosa vuole**.
-
-La parte che cambia la giornata: **cliccandola, il Mac ti porta esattamente sulla scheda del terminale di quella sessione.** Non su una finestra a caso — su quella giusta, ritrovata dal `tty`. Con dieci terminali aperti la differenza è fra ritrovare una sessione in un secondo e cercarla per un minuto.
-
-Dettagli che sembrano piccoli e non lo sono:
-
-- **Promemoria ripetuto**: se una domanda resta senza risposta, la notifica torna. Smette da sola appena rispondi o clicchi.
-- **Si spegne quando torni**: appena scrivi qualcosa o Claude riprende a lavorare, i promemoria si annullano (`dismiss-notify.sh`). Niente notifiche per cose già risolte.
-- **Niente doppioni**: c'è un tempo di raffreddamento, e le notifiche fantasma subito dopo uno stop sono filtrate.
-- **iTerm e Terminal.app** sono gestiti entrambi.
-
-## La barra di stato
-
-```
-🤖 Opus 5 (1M) │ 📁 ImRich ⎇ master │ ⏱ 2h22m │ $5.18
-▰▱▱▱▱▱▱▱▱▱ 12% ctx (125k/1.00M)
-🕐 ▰▰▰▰▱▱▱▱▱▱ 41% 5h reset 19m │ 📅 ▰▰▰▰▰▰▰▰▱▱ 83% 7g reset 1g17h
-✅ Anthropic operativo — eventuali errori sono lato tuo
-```
-
-Quello che conta: **i limiti veri del piano**, letti dall'account, non stimati. Quanto hai consumato della finestra di 5 ore e di quella settimanale, e quanto manca al reset di entrambe. Più il contesto della sessione, il modello, il progetto, il ramo git, durata e costo.
-
-L'ultima riga interroga `status.claude.com`: quando qualcosa non va, ti dice subito se il problema è tuo o loro. È la riga che ti risparmia mezz'ora di debug su un guasto che non è tuo.
-
-## Installazione
+## Install
 
 ```bash
-git clone https://github.com/GPRizzi/claude-code-cockpit.git
+git clone https://github.com/GPRizzi/claude-code-cockpit.git claude-code-cockpit
 cd claude-code-cockpit
 ./install.sh
 ```
 
-Serve `jq` e `python3`. Consigliato `brew install terminal-notifier`: senza, le notifiche ripiegano su `osascript` e **perdi il salto alla finestra giusta**, che è il pezzo migliore.
+`install.sh` installs the **notifications and status line only**. It copies the hooks, `statusline.sh` and `bin/fetch-usage.sh` to `~/.claude`, backs up `settings.json`, keeps a copy (`.prima-del-cockpit`, then `.prima-del-cockpit.2` and so on, never overwriting one) of any script of yours with the same name and adds its hooks next to yours. It does not install dependencies. Restart open sessions afterwards.
 
-L'installer **non ti cancella niente**: fa un backup di `settings.json`, mette da parte i tuoi hook con lo stesso nome, e aggiunge i propri senza rimuovere quelli che hai già.
+`brew install terminal-notifier` is recommended: without it you only get sounds, not clickable notifications.
 
-Poi **riavvia le sessioni aperte**: hook e statusline si leggono all'avvio, quindi una sessione già in corso non li vedrà.
+The tools in `tools/` are run from the clone and need no installation.
 
-### L'icona nelle notifiche
+## Notifications
 
-Metti un PNG quadrato in `~/.claude/assets/claude-icon.png` e comparirà dentro la notifica.
-
-Non ne trovi uno nel repository di proposito: un'immagine di marca altrui non si ridistribuisce in un progetto di terzi. Metti quella che preferisci — funziona benissimo anche senza.
-
-## Come legge i limiti
-
-`bin/fetch-usage.sh` interroga `https://api.anthropic.com/api/oauth/usage` con il token OAuth che Claude Code tiene già nel Portachiavi. Nessun browser, nessuna credenziale in più: legge i tuoi dati con le tue credenziali, in locale.
-
-⚠️ **Quell'endpoint non è documentato pubblicamente.** Funziona oggi, può cambiare senza preavviso. Se un giorno smette, la barra mostra il resto e segnala il dato mancante invece di rompersi.
-
-Lo script è scritto per convivere con più sessioni aperte contemporaneamente:
-
-- **lock atomico** — una sola sessione per volta interroga l'API, non tutte insieme
-- **cache a 30 secondi** — la barra si aggiorna spesso, l'API no
-- **backoff** — dopo un 429 aspetta 5 minuti prima di riprovare
-- **stale-serve** — su un errore passeggero continua a mostrare l'ultimo valore buono fino a un'ora, invece di lampeggiare un allarme
-
-## Cosa viene installato
-
-| File | Cosa fa |
+| Hook | What it does |
 |---|---|
-| `hooks/notify-question.sh` | notifica quando una sessione ti chiede qualcosa, con promemoria ripetuto |
-| `hooks/notify-stop.sh` | notifica quando una sessione finisce |
-| `hooks/notify-subagent.sh` | notifica alla fine di un subagent |
-| `hooks/dismiss-notify.sh` | annulla i promemoria appena torni operativo |
-| `hooks/focus-terminal.sh` | al click, porta in primo piano la scheda giusta |
-| `statusline.sh` | la barra |
-| `bin/fetch-usage.sh` | legge i limiti del piano |
+| `notify-question.sh` | sound and notification when a session asks for permission or an answer; two reminders, a minute apart |
+| `notify-stop.sh` | sound and notification when a session finishes |
+| `notify-subagent.sh` | sound when a subagent finishes |
+| `dismiss-notify.sh` | cancels the reminders once work resumes |
+| `focus-terminal.sh` | on click, brings the session's terminal forward |
 
-## Disinstallare
+To show your own image in the notifications, put a square PNG at `~/.claude/assets/claude-icon.png`.
+
+## Status line
+
+Output of `statusline.sh` with colours removed, run against sample usage data:
+
+```
+🤖 Opus 5 │ 📁 my-project │ ⏱  2h22m │ $5.18
+▰▱▱▱▱▱▱▱▱▱ 12% ctx (25k/200k)
+🕐 ▰▰▰▰▱▱▱▱▱▱ 41% 5h reset 18m │ 📅 ▰▰▰▰▰▰▰▰▱▱ 83% 7g reset 1g16h · ?
+✅ Anthropic operativo — eventuali errori sono lato tuo
+```
+
+The labels are in Italian: `7g` is the 7-day window, `1g16h` is 1 day 16 hours, and the last line says the service is operational.
+
+### What it reads, and what can break
+
+`bin/fetch-usage.sh` reads the OAuth token that Claude Code keeps in your macOS Keychain (item `Claude Code-credentials`) and sends it to `https://api.anthropic.com/api/oauth/usage`. **That endpoint is not documented** and may change or disappear without notice. Read the script before installing it; it is about a hundred lines. It caches the answer for 30 seconds, lets one session query at a time, waits 5 minutes after a rate-limit error and, on errors, keeps showing the last good value for up to an hour after the last successful read, still tagged `· API` and **with no warning**, so it can be stale.
+
+The status line also asks `status.claude.com` for the service status.
+
+## apfs-truth: what do these folders really occupy?
+
+`du` counts an APFS clone (`cp -c`, Finder duplicate, many git worktree and build setups) as if it were a full copy. So deleting a "2 GB" folder may free nothing.
+
+Here `main` holds a 200 MB file, `worktree` a clone of it plus 30 MB of its own, `archive` 50 MB:
+
+```
+$ du -sh main worktree archive
+191M	main
+219M	worktree
+ 48M	archive
+
+$ tools/apfs-truth/apfs-truth main worktree archive
+  apparent   physical      freed     shared  folder
+  200.0 MB   200.0 MB        0 B   200.0 MB  main
+  230.0 MB   230.0 MB    30.0 MB   200.0 MB  worktree
+   50.0 MB    50.0 MB    50.0 MB        0 B  archive
+  480.0 MB   280.0 MB                        all together
+```
+
+- **apparent**: what the files claim to occupy.
+- **physical**: distinct blocks used by the folder.
+- **freed**: what deleting *only this folder* gives back.
+- **shared**: the rest, also held elsewhere.
+
+Scanning a folder alone still sees that something outside it holds its clones:
+
+```
+$ tools/apfs-truth/apfs-truth worktree
+  apparent   physical      freed     shared  folder
+  230.0 MB   230.0 MB    30.0 MB   200.0 MB  worktree
+```
+
+`--json` prints bytes; `--skip NAME` (repeatable) leaves out files and folders with that name inside the folders you pass (it does not exclude a folder passed as an argument):
+
+```
+$ tools/apfs-truth/apfs-truth --json --skip build.bin worktree
+{
+ "folders": [
+  {
+   "path": "worktree",
+   "apparent": 200003584,
+   "physical": 200003584,
+   "freed": 0,
+   "shared": 200003584,
+   "compressed": 0
+  }
+ ],
+ "total": {
+  "apparent": 200003584,
+  "physical": 200003584,
+  "compressed": 0
+ },
+ "unreadable": 0
+}
+```
+
+It does not modify the folders it scans. It writes only the C reader, compiled on first use into `~/.cache/apfs-truth/`, and a temporary file while it runs.
+
+Limits:
+- "Shared" includes blocks kept by local Time Machine snapshots.
+- Files written a moment ago may not have disk blocks yet; run `sync` first.
+- Symlinks, folder metadata and extended attributes are not counted.
+- Compressed and cloud-only files have no block addresses and the system gives no clone count for them. When present they appear in a separate `compressed` column (and `compressed` field in JSON), every copy counted, and are **not** part of physical, freed or shared.
+- A file or folder that cannot be read, or whose blocks cannot be queried, gives a warning and exit code 2: the numbers are incomplete.
+- "Freed" is computed per folder. Deleting two folders that share blocks only with each other frees more than the sum of the two numbers.
+- Speed: about 18 seconds for 185,000 files and 10 GB on the machine it was written on. All extents are held in memory.
+
+## save-state: keep the facts across compaction
+
+A hook that, before Claude Code compacts the conversation, writes your last messages and the git state to `.claude/state/` in the git root (or the current folder outside git), and puts them back into the context afterwards. Add to `~/.claude/settings.json`, with the real path of your clone:
+
+```json
+{
+  "hooks": {
+    "PreCompact": [
+      {"hooks": [{"type": "command", "command": "python3 /path/to/claude-code-cockpit/tools/save-state/save-state.py"}]}
+    ],
+    "SessionStart": [
+      {"matcher": "compact", "hooks": [{"type": "command", "command": "python3 /path/to/claude-code-cockpit/tools/save-state/save-state.py"}]}
+    ]
+  }
+}
+```
+
+If you already have a `hooks` section, merge these two entries into it. What comes back after compaction looks like this:
+
+```
+## Saved before compaction, 2026-12-31 13:02
+
+Last messages from the user:
+- make the parser handle quoted fields
+
+Git: branch `main`, 1 uncommitted paths. Last commits:
+f49d0d2 add parser
+```
+
+**The file quotes your messages: a secret typed in the chat ends up in it.** It is readable only by you (0600, folder 0700) and ignored through the folder's own `.gitignore`. If `.claude`, `.claude/state` or a file it uses there is a symbolic link, it saves nothing and says so. Limits: it reads Claude Code's transcript file, whose format is internal and may change; it saves facts, not reasoning. For that, keep a [state file](method/templates/STATE.md).
+
+## budget-ration: weekly limit per day
+
+"83% used" means little without the days left. This divides what remains by the days to reset:
+
+```
+$ tools/budget-ration/budget-ration --usage usage.json
+40% of the week left, 4.0 days to reset: ration 10.0 points a day
+
+$ tools/budget-ration/budget-ration --usage usage.json --json
+{"used_pct": 60.0, "left_pct": 40.0, "days_to_reset": 4.0, "per_day_pct": 10.0}
+```
+
+`usage.json` needs `{"seven_day": {"utilization": 60, "resets_at": "<ISO time>"}}`. Without `--usage` it calls `bin/fetch-usage.sh`, with the Keychain access and the undocumented endpoint described above. It does not track what you spent today.
+
+## Known limits
+
+- macOS only.
+- Notifications, status line and installer messages are in **Italian**.
+- The click selects the right tab in Terminal.app only. With iTerm2 running, it just brings iTerm forward.
+- The reminder loop uses one shared file in `/tmp`, so with several sessions, activity in one can cancel another's reminders.
+- The question hook recognises English keywords in Claude Code's notification text.
+- The plan usage relies on an undocumented endpoint.
+
+## Uninstall
 
 ```bash
 rm ~/.claude/hooks/{notify-question,notify-stop,notify-subagent,dismiss-notify,focus-terminal}.sh
 rm ~/.claude/statusline.sh ~/.claude/bin/fetch-usage.sh
 ```
 
-e togli le voci corrispondenti da `~/.claude/settings.json` — oppure ripristina il backup che l'installer ha lasciato lì accanto.
+Then remove the matching entries from `~/.claude/settings.json`, or restore the backup the installer left next to it.
 
-## Licenza
+## Tests
 
-MIT.
+```bash
+python3 -m unittest discover -s tests
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). MIT licence.

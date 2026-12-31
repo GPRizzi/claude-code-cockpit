@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""Turn the weekly plan limit into a daily ration: what is left / days until reset.
+
+  budget-ration [--json] [--usage FILE]
+
+Without --usage it runs the fetch-usage.sh of this repository (see the README for what
+that script reads). With --usage it reads the same JSON from a file ("-" for stdin).
+"""
+import argparse, json, subprocess, sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def ration(usage, now):
+    week = usage["seven_day"]
+    used = float(week["utilization"])
+    reset = datetime.fromisoformat(week["resets_at"].replace("Z", "+00:00"))
+    days = max(0.0, (reset - now).total_seconds() / 86400)
+    left = max(0.0, 100 - used)
+    # in the last 24 hours everything left is today's ration
+    return dict(used_pct=used, left_pct=left, days_to_reset=round(days, 2),
+                per_day_pct=round(left / max(days, 1.0), 1))
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="budget-ration", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--usage", metavar="FILE")
+    a = ap.parse_args()
+    try:
+        if a.usage:
+            text = sys.stdin.read() if a.usage == "-" else Path(a.usage).read_text()
+        else:
+            fetch = Path(__file__).resolve().parents[2] / "bin" / "fetch-usage.sh"
+            text = subprocess.run(["bash", str(fetch)], capture_output=True, text=True, timeout=30).stdout
+        r = ration(json.loads(text), datetime.now(timezone.utc))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
+        sys.exit("budget-ration: no usable usage data")
+    if a.json:
+        print(json.dumps(r))
+    else:
+        print(f"{r['left_pct']:.0f}% of the week left, {r['days_to_reset']} days to reset: "
+              f"ration {r['per_day_pct']} points a day")
+
+
+if __name__ == "__main__":
+    main()
